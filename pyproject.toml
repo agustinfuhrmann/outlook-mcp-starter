@@ -1,0 +1,42 @@
+[project]
+name = "outlook-mcp"
+version = "1.0.0"
+description = "Servidor MCP remoto en Google Cloud Run para gestionar correo de Outlook (Microsoft 365 / UPV) con Playwright y puente OWA."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.0.0,<3.0.0",
+    "httpx2>=2.9.0,<3.0.0",
+]
+
+[project.scripts]
+outlook-mcp = "outlook_mcp.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.0,<10.0.0",
+    "pytest-asyncio>=1.0.0",
+    "mypy>=2.3.0,<3.0.0",
+    "ruff>=0.14.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
