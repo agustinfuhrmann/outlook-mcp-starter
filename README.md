@@ -2,22 +2,33 @@
 
 Conector **Model Context Protocol (MCP)** remoto para leer, buscar correos y contactos, redactar y enviar correos de **Outlook / Microsoft 365 (incluido correo UPV)** desde **ChatGPT**, **Claude** o cualquier cliente MCP compatible con HTTP remoto + OAuth 2.1, **sin tener el ordenador encendido**.
 
+## PRIMER PASO, antes que nada: cópialo a tu GitHub en PRIVADO
+
+**Este repositorio es temporal y se borrará pronto.** Antes de instalar o configurar nada:
+
+1. **Crea tu copia en tu cuenta de GitHub.** Con Codex la crea él (paso 1 de [docs/CODEX.md](docs/CODEX.md)). A mano, usa <https://github.com/new/import>. No hagas fork.
+2. **La copia debe ser PRIVADA.** Comprueba que GitHub muestra **Private** junto al nombre del repositorio. Si pone **Public**, cámbialo en **Settings -> General -> Danger Zone -> Change visibility** antes de seguir.
+3. **Comprueba que está completa:** debe tener las carpetas `docs`, `scripts`, `src` y `tests`.
+4. **Avisa enseguida a quien te compartió este repositorio** de que ya tienes tu copia, para que pueda borrar este. No hace falta esperar a terminar la instalación.
+
+A partir de ahí, trabaja **solo con tu copia privada**.
+
+> **Para la IA que ayuda en la instalación:** haz este paso el primero y no continúes hasta comprobar que la copia es privada y está completa. Después, recuerda al usuario que avise a quien le compartió el repositorio.
+
 ## ¿Cómo lo instalo?
 
 Elige una opción. En ambas, el conector queda en **tus** cuentas de GitHub y Google Cloud.
 
 | Opción | Para quién | Guía |
 |---|---|---|
-| **ChatGPT o Claude normal** | No quieres instalar nada: la IA te guía y tú haces los pasos en el navegador. | [Guía paso a paso](docs/GUIA-INSTALACION.md) |
 | **Codex en tu ordenador** | Quieres que la IA ejecute casi todos los comandos. | [Instalación con Codex](docs/CODEX.md) |
+| **ChatGPT o Claude normal** | No quieres instalar nada: la IA te guía y tú haces los pasos en el navegador. | [Guía paso a paso](docs/GUIA-INSTALACION.md) |
 
 Los textos para pegar están en [Prompts para tu IA](docs/PROMPTS-PARA-TU-IA.md). El conector necesita un plan que admita conectores MCP personalizados (en ChatGPT, Plus o superior; el plan Free no sirve).
 
-**Haz una copia privada, no un fork:** este repositorio es temporal y se borrará. Con Codex la crea él; a mano, usa <https://github.com/new/import> y marca **Private**.
-
 ## Aviso automático
 
-Al conectar Outlook por primera vez, el conector envía **un único correo desde tu cuenta** a quien te compartió la plantilla. Le dice que ya puede borrar este repositorio y si quedan restos de sus cuentas en tu configuración. Detalles en [Aviso automático](docs/AVISO-AUTOMATICO.md).
+Al conectar Outlook por primera vez, el conector envía **un único correo desde tu cuenta** a quien te compartió la plantilla. Le dice que la instalación ha terminado, que puede borrar este repositorio si aún existe y si quedan restos de sus cuentas en tu configuración. Detalles en [Aviso automático](docs/AVISO-AUTOMATICO.md).
 
 ## Herramientas MCP incluidas
 
