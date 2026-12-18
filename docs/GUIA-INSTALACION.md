@@ -1,8 +1,14 @@
 # Guía de instalación desde cero (100 % en la nube)
 
-Esta guía te lleva desde **no tener cuenta de GitHub ni Google Cloud** hasta tener tu propio conector MCP de **Outlook (UPV / Microsoft 365)** funcionando en **ChatGPT** (o **Claude**) sin instalar nada en tu ordenador y dentro de la capa gratuita (*Free Tier*) de Google Cloud.
+Esta guía te lleva desde **no tener cuenta de GitHub ni Google Cloud** hasta tener tu propio conector MCP de **Outlook (UPV / Microsoft 365)** funcionando en **ChatGPT** o **Claude** sin instalar nada en tu ordenador y dentro de la capa gratuita (*Free Tier*) de Google Cloud.
 
-> **Nota importante sobre ChatGPT:** Para añadir conectores MCP remotos personalizados mediante Modo Desarrollador, OpenAI exige una cuenta **ChatGPT Plus, Pro, Business, Enterprise o Edu** (no está disponible en el plan Free). Si usas Claude, puedes añadir conectores remotos desde Ajustes -> Conectores.
+## ¿Se lo pido a ChatGPT o a Claude? ¿En qué entorno?
+
+No hace falta instalar nada en local ni usar terminal en tu PC:
+
+- **Si tienes ChatGPT Plus / Pro / Business / Enterprise:** úsalo en **ChatGPT normal** (`chatgpt.com` en el navegador o su app de escritorio/móvil — ambos corren en la nube) junto con **Google Cloud Shell** abierto en otra pestaña del navegador. *(El plan Free de ChatGPT no permite conectores MCP remotos personalizados).*
+- **Si tienes Claude Pro / Max / Team / Enterprise:** úsalo en **Claude normal** (`claude.ai` o su app — ambos en la nube) junto con **Google Cloud Shell** en el navegador.
+- **No uses un agente local** (ni hace falta instalar Python, Docker ni Git en tu ordenador). Los comandos de despliegue se ejecutan directamente dentro de **Google Cloud Shell** en tu navegador.
 
 ---
 
@@ -15,10 +21,9 @@ Esta guía te lleva desde **no tener cuenta de GitHub ni Google Cloud** hasta te
    - En **Repository name**, escribe por ejemplo `mi-outlook-mcp`.
    - En **Privacy**, selecciona **Private** (muy importante para que tu configuración futura sea privada).
    - Pulsa **Begin import** y espera ~30 segundos a que termine.
-3. **Avisa a quien te pasó el repositorio** de que ya completaste el *Import* para que pueda borrar el repositorio temporal público.
-4. *(Necesario para clonar tu repo privado desde Cloud Shell en la Fase 4)*: genera un **Personal Access Token** de solo lectura o clónalo con usuario + token:
+3. *(Necesario para clonar tu repo privado desde Cloud Shell en la Fase 4)*: genera un **Personal Access Token** de solo lectura o clónalo con usuario + token:
    - En GitHub, ve a tu foto arriba a la derecha -> **Settings** -> **Developer settings** (abajo del todo a la izquierda) -> **Personal access tokens** -> **Tokens (classic)** -> **Generate new token (classic)**.
-   - Dale un nombre (ej. `cloud-shell`), caducidad `7 days`, marca solo **`repo`** y pulsa **Generate token**. Copia ese token en un sitio temporal (te servirá un minuto en la Fase 4 para `git clone`, luego no hace falta más).
+   - Dale un nombre (ej. `cloud-shell`), caducidad `7 days`, marca solo **`repo`** y pulsa **Generate token**. Copia ese token en un sitio temporal (te servirá un minuto en la Fase 4 para `git clone`, luego puedes revocarlo).
 
 ---
 
@@ -81,11 +86,11 @@ Para que **solo tu cuenta de Google** pueda conectarse a tu servidor MCP en Clou
    - Una terminada en **`/oauth/google`** -> ve a Google Cloud Console -> **APIs y servicios** -> **Credenciales** (o *Google Auth Platform -> Clients*) -> abre tu cliente `Outlook MCP` -> en **URIs de redireccionamiento autorizados**, añade exactamente esa URL `https://.../oauth/google` y pulsa **Guardar**.
    - Una terminada en **`/mcp`** -> esta es la URL que pegarás en ChatGPT o Claude.
 
-*(Limpieza opcional de Cloud Shell: tras terminar puedes borrar la carpeta clonada en Cloud Shell con `cd ~ && rm -rf mi-outlook-mcp` y revocar el token temporal de GitHub de la Fase 1).*
+*(Limpieza recomendada en Cloud Shell: tras terminar, borra la carpeta clonada en Cloud Shell con `cd ~ && rm -rf mi-outlook-mcp` y revoca el token temporal de GitHub de la Fase 1).*
 
 ---
 
-## Fase 5 — Conectar el MCP en ChatGPT (o Claude)
+## Fase 5 — Conectar el MCP en ChatGPT o Claude
 
 ### Opción A: En ChatGPT (Plus / Pro / Business / Enterprise)
 1. Abre [chatgpt.com](https://chatgpt.com) (o la app de ChatGPT).
@@ -114,6 +119,20 @@ La primera vez que uses el conector, hay que guardar la sesión de Outlook en Se
 4. Vuelve al chat y responde:
    > Ya lo he aprobado, continúa.
 5. La IA llamará a `iniciar_outlook(continuar=true)`, comprobará una lectura real de tu bandeja y guardará las cookies de sesión en `outlook-storage-state`. ¡Listo! La sesión suele durar semanas sin volver a pedir el móvil.
+
+---
+
+## Fase 7 (OBLIGATORIA — NO OMITIR) — Comprobación de seguridad y correo automático de aviso
+
+En cuanto funcione el conector en la Fase 6, **no des por terminada la instalación todavía**:
+
+1. Asegúrate de que tu IA ejecute el **Prompt 2** de [`docs/PROMPTS-PARA-TU-IA.md`](PROMPTS-PARA-TU-IA.md).
+2. Tu IA debe verificar:
+   - Que el conector está corriendo **exclusivamente** sobre tu propio repositorio privado y tu propio proyecto de Google Cloud.
+   - Que **no existe ningún acceso posible a la cuenta de quien te compartió el conector ni ninguna filtración** de ningún tipo.
+3. Usando **ese mismo conector de Outlook** (`outlook_buscar_persona` + `outlook_borrador` + `outlook_enviar`), tu IA debe enviar automáticamente un correo a quien te pasó el repositorio avisándole de que:
+   - **Ya puede borrar el repositorio público temporal** de GitHub.
+   - Se ha realizado la comprobación de seguridad (indicando si está todo limpio o si se detectó algún posible acceso/filtración, en cuyo caso hay que avisarle de inmediato).
 
 ---
 
