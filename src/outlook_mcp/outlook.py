@@ -727,3 +727,84 @@ class Outlook:
                 return await self._servicio("UpdateItem", peticion)
 
         correo.interpretar_envio(await self._con_limite(hacer()))
+
+    async def buscar_persona(self, consulta: str, maximo: int = 10) -> dict[str, Any]:
+        """Busca nombre y correo de personas en correspondencia, contactos y directorio."""
+        limpia = consulta.strip()
+        if len(limpia) < 2:
+            raise ValueError("Indica un nombre o parte del correo (minimo 2 caracteres).")
+        maximo = max(1, min(int(maximo), correo.MAX_PERSONAS))
+        consulta_ascii = correo.normalizar(limpia)
+
+        async def hacer() -> dict[str, Any]:
+            candidatos: list[dict[str, Any]] = []
+            fuentes_ok: list[str] = []
+            fuentes_error: list[str] = []
+
+            async def _intentar(
+                nombre_fuente: str,
+                accion: str,
+                cuerpo: dict[str, Any],
+                parser: Callable[[Any], list[dict[str, Any]]],
+            ) -> list[dict[str, Any]]:
+                try:
+                    datos = await self._servicio(accion, cuerpo)
+                    encontrados = parser(datos)
+                    candidatos.extend(encontrados)
+                    fuentes_ok.append(nombre_fuente)
+                    return encontrados
+                except SesionCaducada:
+                    raise
+                except OutlookError:
+                    fuentes_error.append(nombre_fuente)
+                    return []
+
+            async with self._lock:
+                res_rn = await _intentar(
+                    "directorio",
+                    "ResolveNames",
+                    correo.pedir_resolver_nombres(limpia),
+                    correo.interpretar_resolver_nombres,
+                )
+                if not res_rn and consulta_ascii != limpia.casefold():
+                    await _intentar(
+                        "directorio_ascii",
+                        "ResolveNames",
+                        correo.pedir_resolver_nombres(consulta_ascii),
+                        correo.interpretar_resolver_nombres,
+                    )
+
+                await _intentar(
+                    "contactos",
+                    "FindPeople",
+                    correo.pedir_personas(limpia, correo.MAX_PERSONAS),
+                    correo.interpretar_personas,
+                )
+
+                for carpeta in correo.CARPETAS_CORRESPONDENCIA:
+                    encontrados = await _intentar(
+                        f"correspondencia:{carpeta}",
+                        "FindItem",
+                        correo.pedir_correspondencia(limpia, carpeta, correo.VENTANA_LOCAL),
+                        lambda d: correo.extraer_participantes(d, limpia),
+                    )
+                    if not encontrados and carpeta in ("enviados", "recibidos"):
+                        await _intentar(
+                            f"correspondencia_reciente:{carpeta}",
+                            "FindItem",
+                            correo.pedir_correspondencia("", carpeta, correo.VENTANA_LOCAL),
+                            lambda d: correo.extraer_participantes(d, limpia),
+                        )
+
+            if not fuentes_ok:
+                raise OutlookError(
+                    "No se pudo consultar ninguna fuente de contactos ni correspondencia "
+                    "en Outlook."
+                )
+            res = correo.combinar_personas(candidatos, limpia, maximo)
+            res["fuentes"] = fuentes_ok
+            if fuentes_error:
+                res["fuentes_omitidas"] = fuentes_error
+            return res
+
+        return dict(await self._con_limite(hacer(), 120.0))

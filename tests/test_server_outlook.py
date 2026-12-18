@@ -17,6 +17,7 @@ OUTLOOK_TOOLS = {
     "iniciar_outlook",
     "outlook_carpetas",
     "outlook_buscar",
+    "outlook_buscar_persona",
     "outlook_leer",
     "outlook_borrador",
     "outlook_enviar",
@@ -44,6 +45,19 @@ class OutlookFalso:
             "mensajes": self.mensajes,
             "total": len(self.mensajes) + (5 if self.truncado else 0),
             "truncated": self.truncado,
+        }
+
+    async def buscar_persona(self, consulta: str, maximo: int = 10) -> dict[str, Any]:
+        if self.error:
+            raise self.error
+        if len(consulta.strip()) < 2:
+            raise ValueError("Indica un nombre o parte del correo (minimo 2 caracteres).")
+        return {
+            "personas": self.mensajes,
+            "total": len(self.mensajes) + (4 if self.truncado else 0),
+            "truncated": self.truncado,
+            "fuentes": ["directorio", "contactos"],
+            **({"fuentes_omitidas": ["correspondencia:archivo"]} if self.truncado else {}),
         }
 
     async def leer(self, id_mensaje: str) -> dict[str, Any]:
@@ -99,6 +113,8 @@ async def test_registradas_todas_las_tools_y_redirecciones() -> None:
     assert set(tools) == OUTLOOK_TOOLS
     assert "iniciar_outlook" in tools["outlook_buscar"]
     assert "outlook_leer" in tools["outlook_buscar"] and "outlook_buscar" in tools["outlook_leer"]
+    assert "outlook_borrador" in tools["outlook_buscar_persona"]
+    assert "outlook_buscar" in tools["outlook_buscar_persona"]
     assert "outlook_enviar" in tools["outlook_borrador"]
     assert "outlook_borrador" in tools["outlook_enviar"]
     assert "confirmado=true" in tools["outlook_enviar"]
@@ -122,6 +138,17 @@ async def test_buscar_carpetas_y_leer() -> None:
         assert leido["meta"]["truncated"] is True
         for interno in ("change_key", "de_correo", "para_correos"):
             assert interno not in leido["mensaje"]
+
+        falso.mensajes, falso.truncado = [], False
+        pers = await _llamar(web, "outlook_buscar_persona", consulta="Javi")
+        assert pers["personas"] == [] and pers["meta"]["truncated"] is False
+        assert pers["meta"]["fuentes"] == ["directorio", "contactos"]
+        falso.mensajes = [{"nombre": "Javi", "correo": "javi@inf.upv.es"}]
+        falso.truncado = True
+        pers2 = await _llamar(web, "outlook_buscar_persona", consulta="Javi", max=1)
+        assert pers2["meta"]["truncated"] is True and pers2["meta"]["total_matching"] == 5
+        assert "correspondencia:archivo" in pers2["meta"]["coverage_note"]
+        assert "2 caracteres" in await _falla(web, "outlook_buscar_persona", consulta="a")
 
 
 async def test_sesion_caducada_llega_como_error_claro() -> None:
@@ -173,7 +200,7 @@ async def test_sin_outlook_configurado_avisa() -> None:
 
 
 def test_outlook_real_cumple_la_interfaz_que_usa_el_servidor() -> None:
-    for metodo in ("iniciar", "carpetas", "buscar", "leer", "borrador", "enviar"):
+    for metodo in ("iniciar", "carpetas", "buscar", "buscar_persona", "leer", "borrador", "enviar"):
         assert callable(getattr(Outlook, metodo))
     assert issubclass(SesionCaducada, OutlookError)
 

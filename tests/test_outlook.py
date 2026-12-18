@@ -640,3 +640,235 @@ async def test_carpetas_devuelve_detalle() -> None:
     )
     carpetas = await ol.carpetas()
     assert carpetas == [{"id": "F1", "nombre": "Recibidos", "no_leidos": 3}]
+
+
+# --- buscar_persona ----------------------------------------------------------------------
+def _rn_ok(
+    resolutions: list[dict[str, Any]],
+    clase: str = "Success",
+    codigo: str = "NoError",
+) -> dict[str, Any]:
+    return _ok(
+        {
+            "ResponseClass": clase,
+            "ResponseCode": codigo,
+            "ResolutionSet": {"Resolutions": resolutions},
+        }
+    )
+
+
+def _fp_ok(personas: list[dict[str, Any]], envuelto: bool = True) -> dict[str, Any]:
+    if envuelto:
+        return _ok({"ResponseClass": "Success", "ResultSet": personas})
+    return {"estado": 200, "texto": json.dumps({"Body": {"ResultSet": personas}})}
+
+
+def _json_de(resp: dict[str, Any]) -> dict[str, Any]:
+    res: dict[str, Any] = json.loads(str(resp["texto"]))
+    return res
+
+
+def test_interpretar_resolver_nombres_soporta_single_warning_y_sin_resultados() -> None:
+    single = _json_de(
+        _rn_ok(
+            [
+                {
+                    "Mailbox": {
+                        "Name": "Ana Ávila",
+                        "EmailAddress": "ana@upv.es",
+                        "MailboxType": "Contact",
+                    }
+                }
+            ]
+        )
+    )
+    assert c.interpretar_resolver_nombres(single) == [
+        {"nombre": "Ana Ávila", "correo": "ana@upv.es", "origen": "contactos", "fecha": ""}
+    ]
+    multi = _json_de(
+        _rn_ok(
+            [
+                {
+                    "Mailbox": {
+                        "Name": "Luis Pérez",
+                        "EmailAddress": "lp@upv.es",
+                        "MailboxType": "Mailbox",
+                    }
+                },
+                {
+                    "Mailbox": {
+                        "Name": "Laura Pérez",
+                        "EmailAddress": "lap@upv.es",
+                        "MailboxType": "OneOff",
+                    }
+                },
+            ],
+            clase="Warning",
+            codigo="ErrorNameResolutionMultipleResults",
+        )
+    )
+    assert [x["correo"] for x in c.interpretar_resolver_nombres(multi)] == [
+        "lp@upv.es",
+        "lap@upv.es",
+    ]
+    assert [x["origen"] for x in c.interpretar_resolver_nombres(multi)] == [
+        "directorio",
+        "directorio",
+    ]
+    vacio = _json_de(_rn_ok([], clase="Warning", codigo="ErrorNameResolutionNoResults"))
+    assert c.interpretar_resolver_nombres(vacio) == []
+
+
+def test_interpretar_personas_find_people_envuelto_y_directo() -> None:
+    personas = [
+        {
+            "DisplayName": "Carlos Ruiz",
+            "EmailAddress": {"EmailAddress": "cruiz@upv.es"},
+            "EmailAddresses": [{"EmailAddress": "carlos@empresa.es"}],
+        }
+    ]
+    for envuelto in (True, False):
+        r = c.interpretar_personas(_json_de(_fp_ok(personas, envuelto=envuelto)))
+        assert [(x["nombre"], x["correo"], x["origen"]) for x in r] == [
+            ("Carlos Ruiz", "cruiz@upv.es", "contactos"),
+            ("Carlos Ruiz", "carlos@empresa.es", "contactos"),
+        ]
+
+
+def test_extraer_participantes_y_combinar_por_frecuencia_recencia_y_tildes() -> None:
+    datos = _json_de(
+        _ok(
+            {
+                "ResponseClass": "Success",
+                "RootFolder": {
+                    "Items": [
+                        {
+                            "DateTimeSent": "2026-12-10T10:00:00Z",
+                            "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
+                            "ToRecipients": [
+                                {
+                                    "Mailbox": {
+                                        "Name": "Javier Ávila",
+                                        "EmailAddress": "javi@upv.es",
+                                    }
+                                },
+                                {
+                                    "Mailbox": {
+                                        "Name": "Javier Ávila",
+                                        "EmailAddress": "javi@upv.es",
+                                    }
+                                },
+                            ],
+                            "CcRecipients": [
+                                {
+                                    "Mailbox": {
+                                        "Name": "Javier Ávila",
+                                        "EmailAddress": "javi@upv.es",
+                                    }
+                                },
+                                {"Mailbox": {"Name": "Otro", "EmailAddress": "otro@upv.es"}},
+                            ],
+                        },
+                        {
+                            "DateTimeReceived": "2026-12-15T12:00:00Z",
+                            "From": {
+                                "Mailbox": {"Name": "Javier Ávila", "EmailAddress": "javi@upv.es"}
+                            },
+                            "ToRecipients": [
+                                {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}}
+                            ],
+                        },
+                    ]
+                },
+            }
+        )
+    )
+    participantes = c.extraer_participantes(datos, "avila")
+    assert len(participantes) == 2  # deduplicado dentro de cada correo
+    dir_cand = [
+        {"nombre": "Javi Directorio", "correo": "jd@upv.es", "origen": "directorio", "fecha": ""}
+    ]
+    res = c.combinar_personas(
+        participantes + dir_cand,
+        "javi",
+        maximo=10,
+    )
+    assert [p["correo"] for p in res["personas"]] == ["javi@upv.es", "jd@upv.es"]
+    top = res["personas"][0]
+    assert top["nombre"] == "Javier Ávila"
+    assert top["mensajes"] == 2
+    assert top["ultimo_correo"] == "2026-12-15T12:00:00Z"
+    assert top["origenes"] == ["correspondencia"]
+
+
+async def test_buscar_persona_orquesta_fuentes_tildes_y_fallback_recientes() -> None:
+    correo_1 = {
+        "DateTimeSent": "2026-11-01T09:00:00Z",
+        "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
+        "ToRecipients": [{"Mailbox": {"Name": "Marta Ávila", "EmailAddress": "marta@inf.upv.es"}}],
+    }
+    ol, pagina = _outlook(
+        [
+            _rn_ok([], clase="Warning", codigo="ErrorNameResolutionNoResults"),  # ResolveNames
+            _fp_ok(
+                [
+                    {
+                        "DisplayName": "Marta Ávila",
+                        "EmailAddress": {"EmailAddress": "marta@inf.upv.es"},
+                    }
+                ]
+            ),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # enviados con query
+            _ok(
+                {"ResponseClass": "Success", "RootFolder": {"Items": [correo_1]}}
+            ),  # enviados fallback
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos con query
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos fallback
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # archivo con query
+        ]
+    )
+    r = await ol.buscar_persona("Avila", maximo=5)
+    assert r["total"] == 1
+    assert r["personas"][0] == {
+        "nombre": "Marta Ávila",
+        "correo": "marta@inf.upv.es",
+        "mensajes": 1,
+        "ultimo_correo": "2026-11-01T09:00:00Z",
+        "origenes": ["contactos", "correspondencia"],
+    }
+    assert "directorio" in r["fuentes"] and "contactos" in r["fuentes"]
+    assert pagina.llamadas[0][0] == "ResolveNames"
+    assert pagina.llamadas[1][0] == "FindPeople"
+
+
+async def test_buscar_persona_degrada_si_falla_una_fuente_y_propaga_sesion_caducada() -> None:
+    ol, _ = _outlook(
+        [
+            {"estado": 500, "texto": "{}"},  # ResolveNames falla con 500
+            _fp_ok([{"DisplayName": "Javi", "EmailAddress": {"EmailAddress": "javi@upv.es"}}]),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
+        ]
+    )
+    r = await ol.buscar_persona("Javi", maximo=5)
+    assert r["personas"][0]["correo"] == "javi@upv.es"
+    assert r["fuentes_omitidas"] == ["directorio"]
+
+    ol_cad, _ = _outlook([{"estado": 440, "texto": "Login Timeout"}])
+    with pytest.raises(s.SesionCaducada, match="iniciar_outlook"):
+        await ol_cad.buscar_persona("Javi", maximo=5)
+
+
+async def test_buscar_persona_valida_consulta_corta_y_trunca() -> None:
+    ol, _ = _outlook([])
+    with pytest.raises(ValueError, match="2 caracteres"):
+        await ol.buscar_persona("a", maximo=5)
+    cands = [
+        {"nombre": f"Persona {i}", "correo": f"p{i}@upv.es", "origen": "directorio", "fecha": ""}
+        for i in range(5)
+    ]
+    res = c.combinar_personas(cands, "Persona", maximo=2)
+    assert len(res["personas"]) == 2 and res["total"] == 5 and res["truncated"] is True

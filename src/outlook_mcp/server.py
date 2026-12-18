@@ -146,6 +146,38 @@ def construir_outlook(
         }
 
     @srv.tool(
+        title="Buscar persona o contacto en Outlook",
+        description=(
+            "Busca nombre y direccion de correo de personas en Outlook (remitentes/destinatarios "
+            "de correos pasados en enviados/recibidos/archivo, contactos y directorio de la "
+            "organizacion), ignorando tildes y mayusculas, ordenado por frecuencia y ultimo "
+            "correo. Usala antes de outlook_borrador si solo sabes el nombre. NO la uses para "
+            "buscar ni leer mensajes (outlook_buscar, outlook_leer). Si la sesion caduco: "
+            "iniciar_outlook."
+        ),
+        annotations=LEE_CORREO,
+    )
+    async def outlook_buscar_persona(consulta: str, max: int = 10) -> dict[str, Any]:
+        r = await _ok_correo(ol().buscar_persona(consulta, max))
+        omitidas = list(r.get("fuentes_omitidas") or [])
+        nota = (
+            "Combina correspondencia (enviados/recibidos/archivo), contactos y directorio sin "
+            "distinguir tildes ni mayusculas."
+        )
+        if omitidas:
+            nota += f" Fuentes no disponibles en esta consulta: {', '.join(omitidas)}."
+        return {
+            "personas": r["personas"],
+            "meta": {
+                "truncated": r["truncated"],
+                "total_matching": r["total"],
+                "fuentes": r.get("fuentes", []),
+                **({"fuentes_omitidas": omitidas} if omitidas else {}),
+                "coverage_note": nota,
+            },
+        }
+
+    @srv.tool(
         title="Leer un correo de Outlook",
         description=(
             "Devuelve texto (<=6000 chars), destinatarios (para, cc), conversacion_id y nombres "

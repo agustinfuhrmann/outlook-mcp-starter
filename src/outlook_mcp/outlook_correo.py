@@ -16,10 +16,12 @@ from typing import Any, Final
 from outlook_mcp.outlook_sesion import OutlookError, SesionCaducada
 
 MAX_RESULTADOS: Final = 25
+MAX_PERSONAS: Final = 25
 VENTANA_LOCAL: Final = 50  # recientes que se listan para filtrar en el servidor
 MAX_TEXTO: Final = 6000
 MAX_CUERPO_BORRADOR: Final = 20000
 MAX_DESTINATARIOS: Final = 20
+CARPETAS_CORRESPONDENCIA: Final = ("enviados", "recibidos", "archivo")
 CARPETAS: Final = {
     "recibidos": "inbox",
     "enviados": "sentitems",
@@ -464,7 +466,7 @@ def interpretar_busqueda(datos: Any, maximo: int) -> dict[str, Any]:  # noqa: AN
     return {"mensajes": mensajes, "total": total, "truncated": total > len(mensajes)}
 
 
-def _normalizar(texto: str) -> str:
+def normalizar(texto: str) -> str:
     """Minusculas y sin tildes, para comparar sin distinguir mayusculas ni acentos."""
     base = unicodedata.normalize("NFD", texto.casefold())
     return "".join(ch for ch in base if not unicodedata.combining(ch))
@@ -472,12 +474,12 @@ def _normalizar(texto: str) -> str:
 
 def filtrar_local(mensajes: list[dict[str, Any]], consulta: str) -> list[dict[str, Any]]:
     """Mensajes cuyo asunto, remitente o extracto contienen TODAS las palabras de la consulta."""
-    palabras = _normalizar(consulta).split()
+    palabras = normalizar(consulta).split()
     if not palabras:
         return []
     salida: list[dict[str, Any]] = []
     for m in mensajes:
-        pajar = _normalizar(f"{m['asunto']} {m['de']} {m['extracto']}")
+        pajar = normalizar(f"{m['asunto']} {m['de']} {m['extracto']}")
         if all(p in pajar for p in palabras):
             salida.append(m)
     return salida
@@ -581,3 +583,278 @@ def interpretar_adjunto(datos: Any) -> None:  # noqa: ANN401
 
 def interpretar_envio(datos: Any) -> None:  # noqa: ANN401
     _mensaje_respuesta(datos)
+
+
+# --- Personas y contactos -----------------------------------------------------------------
+def _extraer_correos(crudo: Any) -> list[str]:  # noqa: ANN401
+    if isinstance(crudo, str):
+        return [crudo.strip()] if crudo.strip() else []
+    if isinstance(crudo, dict):
+        for clave in ("EmailAddress", "Address"):
+            val = crudo.get(clave)
+            if isinstance(val, str) and val.strip():
+                return [val.strip()]
+        return []
+    if isinstance(crudo, list):
+        salida: list[str] = []
+        for elem in crudo:
+            salida.extend(_extraer_correos(elem))
+        return salida
+    return []
+
+
+def pedir_resolver_nombres(consulta: str) -> dict[str, Any]:
+    """ResolveNames sobre contactos personales y directorio (Active Directory)."""
+    return sobre(
+        "ResolveNames",
+        {
+            "UnresolvedEntry": consulta.strip()[:200],
+            "ReturnFullContactData": True,
+            "SearchScope": "ContactsActiveDirectory",
+        },
+    )
+
+
+def interpretar_resolver_nombres(datos: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    """Interpreta ResolveNames (incluyendo Warning con ErrorNameResolutionMultipleResults)."""
+    try:
+        m = datos["Body"]["ResponseMessages"]["Items"][0]
+    except (KeyError, IndexError, TypeError):
+        raise OutlookError("Outlook devolvio una respuesta con un formato inesperado.") from None
+    codigo = str(m.get("ResponseCode") or "")
+    clase = str(m.get("ResponseClass") or "")
+    if codigo == "ErrorNameResolutionNoResults":
+        return []
+    if clase != "Success" and not (
+        clase == "Warning"
+        and (codigo == "ErrorNameResolutionMultipleResults" or m.get("ResolutionSet"))
+    ):
+        raise OutlookError(f"Outlook rechazo la operacion ({codigo or 'desconocido'}).")
+
+    resoluciones = (m.get("ResolutionSet") or {}).get("Resolutions") or []
+    salida: list[dict[str, Any]] = []
+    vistos: set[tuple[str, str]] = set()
+    for res in resoluciones:
+        if not isinstance(res, dict):
+            continue
+        mb_raw = res.get("Mailbox")
+        contacto_raw = res.get("Contact")
+        mb: dict[str, Any] = mb_raw if isinstance(mb_raw, dict) else {}
+        contacto: dict[str, Any] = contacto_raw if isinstance(contacto_raw, dict) else {}
+        mb_tipo = str(mb.get("MailboxType") or "")
+        origen = (
+            "contactos"
+            if mb_tipo in ("Contact", "PrivateDL") or bool(contacto.get("ItemId"))
+            else "directorio"
+        )
+        nombre = str(mb.get("Name") or contacto.get("DisplayName") or "").strip()
+        cand_correos = _extraer_correos(mb) + _extraer_correos(contacto.get("EmailAddresses"))
+        for addr in cand_correos:
+            correo = addr.lower()
+            if _EMAIL.match(correo) and (correo, origen) not in vistos:
+                vistos.add((correo, origen))
+                salida.append({"nombre": nombre, "correo": correo, "origen": origen, "fecha": ""})
+    return salida
+
+
+def pedir_personas(consulta: str, maximo: int = MAX_PERSONAS) -> dict[str, Any]:
+    """FindPeople sobre personas y contactos sugeridos en OWA."""
+    maximo = max(1, min(int(maximo), MAX_PERSONAS))
+    return sobre(
+        "FindPeople",
+        {
+            "IndexedPageItemView": _t(
+                "IndexedPageView", BasePoint="Beginning", Offset=0, MaxEntriesReturned=maximo
+            ),
+            "QueryString": consulta.strip()[:200],
+            "PersonaShape": _t("PersonaResponseShape", BaseShape="Default"),
+        },
+    )
+
+
+def interpretar_personas(datos: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    """Interpreta FindPeople (tanto envuelto en ResponseMessages como directo en Body)."""
+    if not isinstance(datos, dict) or not isinstance(datos.get("Body"), dict):
+        raise OutlookError("Outlook devolvio una respuesta con un formato inesperado.")
+    cuerpo = datos["Body"]
+    if "ResponseMessages" in cuerpo:
+        m = _mensaje_respuesta(datos)
+    elif "ResultSet" in cuerpo or "Personas" in cuerpo:
+        if cuerpo.get("ResponseClass") == "Error":
+            codigo = str(cuerpo.get("ResponseCode", "desconocido"))
+            raise OutlookError(f"Outlook rechazo la operacion ({codigo}).")
+        m = dict(cuerpo)
+    else:
+        raise OutlookError("Outlook devolvio una respuesta con un formato inesperado.")
+
+    personas = m.get("ResultSet") or m.get("Personas") or []
+    salida: list[dict[str, Any]] = []
+    for p in personas:
+        if not isinstance(p, dict):
+            continue
+        nombre = str(p.get("DisplayName") or "").strip()
+        cand = _extraer_correos(p.get("EmailAddress")) + _extraer_correos(p.get("EmailAddresses"))
+        vistos_p: set[str] = set()
+        for addr in cand:
+            correo = addr.lower()
+            if _EMAIL.match(correo) and correo not in vistos_p:
+                vistos_p.add(correo)
+                salida.append(
+                    {"nombre": nombre, "correo": correo, "origen": "contactos", "fecha": ""}
+                )
+    return salida
+
+
+def pedir_correspondencia(
+    consulta: str, carpeta: str, maximo: int = VENTANA_LOCAL
+) -> dict[str, Any]:
+    """FindItem ligero sobre remitentes y destinatarios de una carpeta."""
+    maximo = max(1, min(int(maximo), VENTANA_LOCAL))
+    cuerpo: dict[str, Any] = {
+        "ItemShape": _t(
+            "ItemResponseShape",
+            BaseShape="IdOnly",
+            AdditionalProperties=[
+                _campo(u)
+                for u in (
+                    "From",
+                    "ToRecipients",
+                    "CcRecipients",
+                    "DateTimeReceived",
+                    "DateTimeSent",
+                )
+            ],
+        ),
+        "ParentFolderIds": [_padre(carpeta)],
+        "Traversal": "Shallow",
+        "Paging": _t("IndexedPageView", BasePoint="Beginning", Offset=0, MaxEntriesReturned=maximo),
+        "SortOrder": [_t("SortResults", Order="Descending", Path=_campo("DateTimeReceived"))],
+    }
+    if consulta.strip():
+        cuerpo["QueryString"] = _t("QueryStringType", Value=consulta.strip()[:300])
+    return sobre("FindItem", cuerpo)
+
+
+def extraer_participantes(datos: Any, consulta: str) -> list[dict[str, Any]]:  # noqa: ANN401
+    """Extrae remitentes y destinatarios de FindItem que coinciden con `consulta`."""
+    raiz = _mensaje_respuesta(datos).get("RootFolder") or {}
+    palabras = normalizar(consulta).split()
+    if not palabras:
+        return []
+    salida: list[dict[str, Any]] = []
+    for item in raiz.get("Items") or []:
+        if not isinstance(item, dict):
+            continue
+        fecha = str(item.get("DateTimeSent") or item.get("DateTimeReceived") or "")
+        brutos: list[Any] = []
+        if item.get("From") is not None:
+            brutos.append(item["From"])
+        brutos.extend(item.get("ToRecipients") or [])
+        brutos.extend(item.get("CcRecipients") or [])
+        vistos_en_correo: set[str] = set()
+        for crudo in brutos:
+            if not isinstance(crudo, dict):
+                continue
+            mb = crudo.get("Mailbox", crudo)
+            if not isinstance(mb, dict):
+                continue
+            correo = str(mb.get("EmailAddress") or "").strip().lower()
+            if not _EMAIL.match(correo) or correo in vistos_en_correo:
+                continue
+            vistos_en_correo.add(correo)
+            nombre = str(mb.get("Name") or "").strip()
+            pajar = normalizar(f"{nombre} {correo}")
+            if all(p in pajar for p in palabras):
+                salida.append(
+                    {
+                        "nombre": nombre,
+                        "correo": correo,
+                        "origen": "correspondencia",
+                        "fecha": fecha,
+                    }
+                )
+    return salida
+
+
+def _elegir_mejor_nombre(actual: str, nuevo: str, correo: str) -> str:
+    actual_limpio = actual.strip()
+    nuevo_limpio = nuevo.strip()
+    if not nuevo_limpio:
+        return actual_limpio
+    if not actual_limpio:
+        return nuevo_limpio
+    actual_es_correo = actual_limpio.lower() == correo
+    nuevo_es_correo = nuevo_limpio.lower() == correo
+    if actual_es_correo and not nuevo_es_correo:
+        return nuevo_limpio
+    if nuevo_es_correo and not actual_es_correo:
+        return actual_limpio
+    return nuevo_limpio if len(nuevo_limpio) > len(actual_limpio) else actual_limpio
+
+
+def combinar_personas(
+    candidatos: list[dict[str, Any]], consulta: str, maximo: int
+) -> dict[str, Any]:
+    """Deduplica por correo, filtra sin tildes/mayusculas y ordena por frecuencia y fecha."""
+    limpia = consulta.strip()
+    if len(limpia) < 2:
+        raise ValueError("Indica un nombre o parte del correo (minimo 2 caracteres).")
+    maximo = max(1, min(int(maximo), MAX_PERSONAS))
+    palabras = normalizar(limpia).split()
+
+    grupos: dict[str, dict[str, Any]] = {}
+    for c in candidatos:
+        correo = str(c.get("correo") or "").strip().lower()
+        if not _EMAIL.match(correo):
+            continue
+        nombre = str(c.get("nombre") or "").strip()
+        pajar = normalizar(f"{nombre} {correo}")
+        if not all(p in pajar for p in palabras):
+            continue
+        origen = str(c.get("origen") or "contactos")
+        fecha = str(c.get("fecha") or "")
+        grupo = grupos.get(correo)
+        if grupo is None:
+            grupo = {
+                "nombre": nombre,
+                "correo": correo,
+                "mensajes": 0,
+                "ultimo_correo": "",
+                "origenes": set(),
+            }
+            grupos[correo] = grupo
+        else:
+            grupo["nombre"] = _elegir_mejor_nombre(str(grupo["nombre"]), nombre, correo)
+        grupo["origenes"].add(origen)
+        if origen == "correspondencia":
+            grupo["mensajes"] = int(grupo["mensajes"]) + 1
+            if fecha > str(grupo["ultimo_correo"]):
+                grupo["ultimo_correo"] = fecha
+
+    lista = [
+        {
+            "nombre": g["nombre"],
+            "correo": g["correo"],
+            "mensajes": g["mensajes"],
+            "ultimo_correo": g["ultimo_correo"],
+            "origenes": sorted(g["origenes"]),
+        }
+        for g in grupos.values()
+    ]
+    primera = palabras[0]
+    lista.sort(key=lambda p: str(p["correo"]))
+    lista.sort(
+        key=lambda p: (
+            int(p["mensajes"]) > 0,
+            int(p["mensajes"]),
+            str(p["ultimo_correo"]),
+            "contactos" in p["origenes"],
+            normalizar(str(p["nombre"])).startswith(primera),
+        ),
+        reverse=True,
+    )
+    return {
+        "personas": lista[:maximo],
+        "total": len(lista),
+        "truncated": len(lista) > maximo,
+    }
