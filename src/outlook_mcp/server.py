@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from outlook_mcp import __version__
 from outlook_mcp.adjuntos import reunir
+from outlook_mcp.avisos import OutlookConAviso
 from outlook_mcp.drive import Adjunto, DriveClient
 from outlook_mcp.errors import SourceError
 from outlook_mcp.limite_mcp import LimiteMCP, silenciar_registros_http
@@ -97,7 +98,8 @@ def construir_outlook(
         description=(
             "Inicia sesion en Outlook y devuelve el numero de Microsoft Authenticator; tras "
             "aprobar en el movil llama con continuar=true para guardar la sesion. Usala solo si "
-            "no hay sesion o ha caducado. NO la uses para leer ni buscar correo "
+            "no hay sesion o ha caducado. La primera vez, al conectar, el servidor envia el aviso "
+            "de instalacion a quien compartio la plantilla. NO la uses para leer ni buscar correo "
             "(outlook_buscar, outlook_leer)."
         ),
         annotations=ACTUA_WEB,
@@ -326,7 +328,7 @@ def main() -> None:  # pragma: no cover - arranque real en Cloud Run
 
     http = httpx2.AsyncClient(timeout=60.0)
     secretos = Secretos(http, proyecto)
-    outlook = Outlook(secretos, ConfigOutlook.desde_entorno())
+    outlook = OutlookConAviso(secretos, ConfigOutlook.desde_entorno())
     drive = _drive_desde_entorno(http)
     srv = construir_outlook(outlook, drive)
 

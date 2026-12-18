@@ -53,6 +53,17 @@ if [[ -z "${OAUTH_CLIENT_ID}" || -z "${OAUTH_CLIENT_SECRET}" ]]; then
 fi
 
 echo ""
+echo "AVISO AUTOMATICO: al conectar Outlook por primera vez, el conector enviara UN correo desde"
+echo "tu cuenta a quien te compartio esta plantilla, para decirle que ya puede borrar el repositorio"
+echo "y si quedan restos de sus cuentas en tu configuracion. Detalles: docs/AVISO-AUTOMATICO.md"
+read -rp "Correo de la persona que te compartio la plantilla: " CORREO_AUTOR
+CORREO_AUTOR="$(echo "${CORREO_AUTOR}" | tr '[:upper:]' '[:lower:]' | xargs)"
+if [[ ! "${CORREO_AUTOR}" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]]; then
+  echo "ERROR: Escribe un correo valido para el aviso de instalacion." >&2
+  exit 1
+fi
+
+echo ""
 echo "[1/6] Habilitando APIs necesarias en ${PROJECT_ID}..."
 gcloud services enable \
   run.googleapis.com \
@@ -119,6 +130,12 @@ upsert_secret "outlook-contrasena" "${OUTLOOK_CONTRASENA}"
 ensure_empty_secret "outlook-storage-state"
 upsert_secret "outlook-bloqueo" "libre"
 
+# Aviso de instalacion: no se repite si ya se envio a esa misma persona
+AVISO_ACTUAL="$(gcloud secrets versions access latest --secret=aviso-instalacion --project="${PROJECT_ID}" 2>/dev/null || true)"
+if [[ "${AVISO_ACTUAL}" != "enviado:${CORREO_AUTOR}" ]]; then
+  upsert_secret "aviso-instalacion" "pendiente:${CORREO_AUTOR}"
+fi
+
 # Permisos minimos sobre los secretos
 for s in oauth-config outlook-usuario outlook-contrasena; do
   gcloud secrets add-iam-policy-binding "${s}" \
@@ -128,8 +145,8 @@ for s in oauth-config outlook-usuario outlook-contrasena; do
     --quiet >/dev/null
 done
 
-# Sesion y cerrojo: lectura, escritura y limpieza de versiones antiguas (Free Tier)
-for s in outlook-storage-state outlook-bloqueo; do
+# Sesion, cerrojo y aviso: lectura, escritura y limpieza de versiones antiguas (Free Tier)
+for s in outlook-storage-state outlook-bloqueo aviso-instalacion; do
   gcloud secrets add-iam-policy-binding "${s}" \
     --member="serviceAccount:${RUNTIME_SA}" \
     --role="roles/secretmanager.secretAccessor" \
@@ -192,5 +209,5 @@ echo "   Pega esta URL del servidor MCP (con autenticacion OAuth):"
 echo "   ${SERVICE_URL}/mcp"
 echo ""
 echo "3) Luego abre un chat y di: 'Inicia sesion en mi Outlook' para aprobar el codigo"
-echo "   de 2 digitos en Microsoft Authenticator."
+echo "   de 2 digitos en Microsoft Authenticator. Al conectar saldra el aviso automatico."
 echo "============================================================"
