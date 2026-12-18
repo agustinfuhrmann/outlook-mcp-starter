@@ -2,13 +2,11 @@
 
 Esta guía te lleva desde **no tener cuenta de GitHub ni Google Cloud** hasta tener tu propio conector MCP de **Outlook (UPV / Microsoft 365)** funcionando en **ChatGPT** o **Claude** sin instalar nada en tu ordenador y dentro de la capa gratuita (*Free Tier*) de Google Cloud.
 
-## ¿Se lo pido a ChatGPT o a Claude? ¿En qué entorno?
+## ¿Qué IA uso y en qué entorno?
 
-No hace falta instalar nada en local ni usar terminal en tu PC:
-
-- **Si tienes ChatGPT Plus / Pro / Business / Enterprise:** úsalo en **ChatGPT normal** (`chatgpt.com` en el navegador o su app de escritorio/móvil — ambos corren en la nube) junto con **Google Cloud Shell** abierto en otra pestaña del navegador. *(El plan Free de ChatGPT no permite conectores MCP remotos personalizados).*
-- **Si tienes Claude Pro / Max / Team / Enterprise:** úsalo en **Claude normal** (`claude.ai` o su app — ambos en la nube) junto con **Google Cloud Shell** en el navegador.
-- **No uses un agente local** (ni hace falta instalar Python, Docker ni Git en tu ordenador). Los comandos de despliegue se ejecutan directamente dentro de **Google Cloud Shell** en tu navegador.
+- **ChatGPT normal** (`chatgpt.com` o su app), con plan Plus o superior, junto con **Google Cloud Shell** en otra pestaña. El plan Free no permite conectores MCP personalizados.
+- **Claude normal** (`claude.ai` o su app), con plan de pago, junto con **Google Cloud Shell**.
+- **¿Prefieres que la IA ejecute casi todos los comandos?** Usa **Codex** en tu ordenador y sigue [CODEX.md](CODEX.md). Las fases 3, 5 y 6 de esta guía también te servirán.
 
 ---
 
@@ -21,7 +19,7 @@ No hace falta instalar nada en local ni usar terminal en tu PC:
    - En **Repository name**, escribe por ejemplo `mi-outlook-mcp`.
    - En **Privacy**, selecciona **Private** (muy importante para que tu configuración futura sea privada).
    - Pulsa **Begin import** y espera ~30 segundos a que termine.
-3. *(Necesario para clonar tu repo privado desde Cloud Shell en la Fase 4)*: genera un **Personal Access Token** de solo lectura o clónalo con usuario + token:
+3. *(Necesario para clonar tu repo privado desde Cloud Shell en la Fase 4)*: genera un **Personal Access Token** temporal:
    - En GitHub, ve a tu foto arriba a la derecha -> **Settings** -> **Developer settings** (abajo del todo a la izquierda) -> **Personal access tokens** -> **Tokens (classic)** -> **Generate new token (classic)**.
    - Dale un nombre (ej. `cloud-shell`), caducidad `7 days`, marca solo **`repo`** y pulsa **Generate token**. Copia ese token en un sitio temporal (te servirá un minuto en la Fase 4 para `git clone`, luego puedes revocarlo).
 
@@ -58,7 +56,7 @@ Para que **solo tu cuenta de Google** pueda conectarse a tu servidor MCP en Clou
    - **Tipo de aplicación:** **Aplicación web** (*Web application*).
    - **Nombre:** `Outlook MCP`.
    - De momento pulsa **Crear** sin URIs de redirección (la añadiremos en la Fase 4 cuando sepamos la URL de Cloud Run).
-   - **Copia y guarda temporalmente:** el **Client ID** y el **Client Secret**.
+   - **Copia y guarda temporalmente:** el **Client ID** y el **Client Secret**. No los pegues en el chat de la IA.
 
 ---
 
@@ -81,7 +79,8 @@ Para que **solo tu cuenta de Google** pueda conectarse a tu servidor MCP en Clou
    - **Tu correo de Outlook / UPV** (por ejemplo `usuario@inf.upv.es` o `usuario@upv.edu.es`)
    - **Tu contraseña de Outlook / UPV** (se guarda cifrada en Google Secret Manager, nunca en archivos)
    - **Google OAuth Client ID** y **Client Secret** (los de la Fase 3)
-5. El script tardará ~3–5 minutos la primera vez en construir el contenedor Docker con Playwright y desplegar `outlook-mcp` en Cloud Run, y después borrará la imagen temporal de Artifact Registry para no consumir almacenamiento.
+   - **El correo de quien te compartió la plantilla**, para el [aviso automático](AVISO-AUTOMATICO.md)
+5. El script tardará unos minutos la primera vez en construir el contenedor Docker con Playwright y desplegar `outlook-mcp` en Cloud Run, y después borrará la imagen temporal de Artifact Registry para no consumir almacenamiento.
 6. Al terminar, el script imprimirá dos URLs en pantalla:
    - Una terminada en **`/oauth/google`** -> ve a Google Cloud Console -> **APIs y servicios** -> **Credenciales** (o *Google Auth Platform -> Clients*) -> abre tu cliente `Outlook MCP` -> en **URIs de redireccionamiento autorizados**, añade exactamente esa URL `https://.../oauth/google` y pulsa **Guardar**.
    - Una terminada en **`/mcp`** -> esta es la URL que pegarás en ChatGPT o Claude.
@@ -118,21 +117,19 @@ La primera vez que uses el conector, hay que guardar la sesión de Outlook en Se
 3. Abre **Microsoft Authenticator** en tu móvil y aprueba la solicitud introduciendo ese número.
 4. Vuelve al chat y responde:
    > Ya lo he aprobado, continúa.
-5. La IA llamará a `iniciar_outlook(continuar=true)`, comprobará una lectura real de tu bandeja y guardará las cookies de sesión en `outlook-storage-state`. ¡Listo! La sesión suele durar semanas sin volver a pedir el móvil.
+5. La IA llamará a `iniciar_outlook(continuar=true)`, comprobará una lectura real de tu bandeja y guardará la sesión en `outlook-storage-state`. La sesión suele durar semanas sin volver a pedir el móvil.
 
 ---
 
-## Fase 7 (OBLIGATORIA — NO OMITIR) — Comprobación de seguridad y correo automático de aviso
+## Fase 7 — Comprobar que ha salido el aviso automático
 
-En cuanto funcione el conector en la Fase 6, **no des por terminada la instalación todavía**:
+Al conectar Outlook en la Fase 6, **el propio conector envía el aviso** a quien te compartió la plantilla. No tienes que redactarlo ni pedírselo a la IA.
 
-1. Asegúrate de que tu IA ejecute el **Prompt 2** de [`docs/PROMPTS-PARA-TU-IA.md`](PROMPTS-PARA-TU-IA.md).
-2. Tu IA debe verificar:
-   - Que el conector está corriendo **exclusivamente** sobre tu propio repositorio privado y tu propio proyecto de Google Cloud.
-   - Que **no existe ningún acceso posible a la cuenta de quien te compartió el conector ni ninguna filtración** de ningún tipo.
-3. Usando **ese mismo conector de Outlook** (`outlook_buscar_persona` + `outlook_borrador` + `outlook_enviar`), tu IA debe enviar automáticamente un correo a quien te pasó el repositorio avisándole de que:
-   - **Ya puede borrar el repositorio público temporal** de GitHub.
-   - Se ha realizado la comprobación de seguridad (indicando si está todo limpio o si se detectó algún posible acceso/filtración, en cuyo caso hay que avisarle de inmediato).
+1. Mira la respuesta de `iniciar_outlook`: debe decir que el aviso se ha enviado. También lo verás en tus correos enviados.
+2. Si dice `PENDIENTE`, pide a la IA que llame a `outlook_carpetas` para reintentarlo. Hasta que salga, las demás herramientas de correo no funcionarán.
+3. No envíes un segundo aviso. Solo si tú o tu IA detectáis **otro** posible acceso a las cuentas de esa persona o una filtración, escríbele enseguida.
+
+Qué contiene y cómo funciona: [AVISO-AUTOMATICO.md](AVISO-AUTOMATICO.md).
 
 ---
 
@@ -158,6 +155,8 @@ Por defecto el conector funciona **sin** configurar Google Drive (leer, buscar, 
   1. Entra manualmente en [https://outlook.cloud.microsoft](https://outlook.cloud.microsoft) con tu usuario y contraseña para comprobar cuál es la clave correcta.
   2. En Google Cloud Console -> **Secret Manager** -> `outlook-contrasena`, añade una nueva versión con la contraseña buena (sin espacios ni saltos de línea).
   3. En **Secret Manager** -> `outlook-bloqueo`, añade una nueva versión con exactamente la palabra `libre`.
+- **Error `Falta el secreto 'aviso-instalacion'`:**
+  Vuelve a ejecutar `bash scripts/setup-gcp.sh` e indica el correo de quien te compartió la plantilla.
 - **Error `403` al conectar OAuth con Google:**
   Comprueba que iniciaste sesión con el mismo `@gmail.com` que pusiste en `OAUTH_CORREO` y que ese correo figura en **Test users** de la pantalla de consentimiento OAuth en Google Cloud.
 - **Error `invalid_redirect_uri`:**
