@@ -44,7 +44,12 @@ DOMINIOS_MICROSOFT: Final = (
     "static.microsoft",
     "msauthimages.net",
 )
-HOSTS_BANDEJA: Final = ("outlook.cloud.microsoft", "outlook.office.com", "outlook.office365.com")
+HOSTS_BANDEJA: Final = (
+    "outlook.cloud.microsoft",
+    "outlook.office.com",
+    "outlook.office365.com",
+    "outlook.live.com",
+)
 LIMITE_SECRETO: Final = 60 * 1024  # Secret Manager admite 64 KiB por version
 LIBRE: Final = "libre"
 
@@ -184,9 +189,16 @@ class PaginaLogin(Protocol):
 S_USUARIO: Final = "input[name=loginfmt]"
 S_CLAVE: Final = "input[name=passwd]"
 S_SIGUIENTE: Final = "#idSIButton9"
+S_ACEPTAR: Final = "#acceptButton"
+S_BOTON_PRIMARIO: Final = 'button[data-testid="primaryButton"]'
 S_NUMERO: Final = "#idRichContext_DisplaySign"
+S_APROBACION: Final = "#idDiv_SAOTCAS_Title"
+S_REENVIAR_MFA: Final = "#idA_SAOTCAS_Resend"
 S_KMSI: Final = "#KmsiCheckboxField"
 S_KMSI_TEXTO: Final = "#KmsiDescription"  # «Stay signed in?» / «Mantener la sesion iniciada»
+S_KMSI_TITULO: Final = "#kmsiTitle"
+S_OMITIR: Final = "#idBtn_Skip"
+S_OMITIR_ALT: Final = "#iShowSkip"
 S_ERROR_USUARIO: Final = "#usernameError"
 S_ERROR_CLAVE: Final = "#passwordError"
 # Las cuentas de la UPV estan federadas: Microsoft redirige a cas.upv.es/cas/login (usuario y
@@ -196,6 +208,7 @@ S_CAS_USUARIO: Final = "#username"
 S_CAS_CLAVE: Final = "#password"
 S_CAS_ENVIAR: Final = "button[name=submitBtn]"
 ESPERA_TRANSICION_S: Final = 16.0  # tras pulsar «Siguiente», hasta que cambie la pantalla
+ESPERA_KMSI_S: Final = 10.0  # margen tras aceptar KMSI antes de reintentar el clic
 
 
 @dataclass
@@ -204,6 +217,7 @@ class Avance:
 
     estado: str
     numero: str = ""
+    pantalla: str = ""
 
 
 class Acceso:
@@ -223,6 +237,10 @@ class Acceso:
         self.clave_enviada = False
         self._usuario_enviado = False
         self._espera_transicion = 0.0
+        self._kmsi_enviado = False
+        self._espera_kmsi = 0.0
+        self._omitir_enviado = False
+        self._bandeja_forzada = False
 
     async def _clasificar(self) -> str:
         p = self._p
@@ -238,8 +256,19 @@ class Acceso:
             return "usuario_rechazado"
         if await p.visible(S_NUMERO):
             return "numero"
-        if await p.visible(S_KMSI) or await p.visible(S_KMSI_TEXTO):
+        if await p.visible(S_REENVIAR_MFA):
+            return "mfa_caducado"
+        if await p.visible(S_APROBACION):
+            return "aprobacion"
+        if (
+            await p.visible(S_KMSI)
+            or await p.visible(S_KMSI_TEXTO)
+            or await p.visible(S_KMSI_TITULO)
+            or await p.visible(S_ACEPTAR)
+        ):
             return "kmsi"
+        if await p.visible(S_OMITIR) or await p.visible(S_OMITIR_ALT):
+            return "omitir"
         if (
             HOST_CAS
             and (urlparse(await p.url()).hostname or "").lower() == HOST_CAS
@@ -254,31 +283,74 @@ class Acceso:
             return "clave"
         return "otra"
 
+    async def _aceptar_kmsi(self) -> None:
+        """Pulsa «Si» en «Mantener la sesion iniciada» una sola vez por pantalla."""
+        if self._kmsi_enviado:
+            self._espera_kmsi += 2.0
+            if self._espera_kmsi < ESPERA_KMSI_S:
+                return
+            self._kmsi_enviado = False
+        self._kmsi_enviado = True
+        self._espera_kmsi = 0.0
+        for selector in (S_ACEPTAR, S_BOTON_PRIMARIO):
+            if await self._p.visible(selector):
+                await self._p.pulsar(selector)
+                return
+        await self._p.pulsar(S_SIGUIENTE)
+
+    async def _pulsar_omitir(self) -> None:
+        if self._omitir_enviado:
+            return
+        self._omitir_enviado = True
+        selector = S_OMITIR if await self._p.visible(S_OMITIR) else S_OMITIR_ALT
+        await self._p.pulsar(selector)
+
     async def avanzar(self, espera_s: float, esperar_numero: bool) -> Avance:
         """Recorre las pantallas hasta la bandeja o hasta tener que esperar aprobacion en el movil.
 
-        `esperar_numero=False` (primera llamada): al ver el numero lo devuelve de inmediato.
-        `esperar_numero=True` (continuar): espera hasta `espera_s` a que se apruebe en el movil.
+        `esperar_numero=False` (primera llamada): al ver el numero o aprobacion lo devuelve.
+        `esperar_numero=True` (continuar): espera hasta `espera_s` a que se apruebe en el movil
+        y termine de abrirse la bandeja.
         """
         restante = espera_s
         numero = ""
+        ultima_pantalla = ""
         cargando = 0
+        umbral_forzar = 8 if esperar_numero else 5
         while restante > 0:
             pantalla = await self._clasificar()
+            ultima_pantalla = pantalla
+            if pantalla != "numero":
+                numero = ""
+            if pantalla != "kmsi":
+                self._kmsi_enviado = False
+                self._espera_kmsi = 0.0
             cargando = cargando + 1 if pantalla == "cargando" else 0
-            if cargando == 3:  # 6 s en la bandeja sin peticiones: empujar la carga
+            if cargando == umbral_forzar and not self._bandeja_forzada:
+                self._bandeja_forzada = True
                 await self._p.forzar_bandeja()
             if pantalla == "bandeja":
-                return Avance("conectado")
+                return Avance("conectado", "", "bandeja")
             if pantalla in ("clave_rechazada", "usuario_rechazado"):
                 await self._rechazo(pantalla)
+            elif pantalla == "mfa_caducado":
+                raise OutlookError(
+                    "La notificacion de Microsoft Authenticator caduco antes de confirmar: "
+                    "llama a iniciar_outlook sin 'continuar' para generar una nueva y apruebala "
+                    "enseguida."
+                )
             elif pantalla == "numero":
                 numero = (await self._p.texto(S_NUMERO)).strip()
                 if not esperar_numero:
-                    return Avance("numero", numero)
+                    return Avance("numero", numero, "numero")
+            elif pantalla == "aprobacion":
+                if not esperar_numero:
+                    return Avance("numero", "", "aprobacion")
             elif pantalla == "kmsi":
                 # «Mantener la sesion iniciada»: Si. Permite conservar la sesion durante semanas.
-                await self._p.pulsar(S_SIGUIENTE)
+                await self._aceptar_kmsi()
+            elif pantalla == "omitir":
+                await self._pulsar_omitir()
             elif pantalla in ("clave", "cas"):
                 if self.clave_enviada:
                     # Sigue en la pantalla de la clave: dar tiempo a que la pagina avance antes
@@ -314,8 +386,12 @@ class Acceso:
                     await self._p.pulsar(S_SIGUIENTE)
             await self._p.pausa(2.0)
             restante -= 2.0
-        if numero:
-            return Avance("pendiente", numero)
+        if ultima_pantalla == "numero" and numero:
+            return Avance("pendiente", numero, "numero")
+        if ultima_pantalla == "aprobacion":
+            return Avance("pendiente", "", "aprobacion")
+        if esperar_numero and ultima_pantalla in ("cargando", "kmsi", "omitir"):
+            return Avance("pendiente", "", ultima_pantalla)
         raise OutlookError(
             "Microsoft pide un paso que no conozco (verificacion distinta de Authenticator con "
             f"numero, o la pagina cambio): {urlparse(await self._p.url()).hostname}. "

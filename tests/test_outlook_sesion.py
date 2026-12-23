@@ -300,3 +300,70 @@ async def test_m365_estandar_sin_cas_usa_campos_microsoft() -> None:
     assert r.numero == "88"
     assert (s.S_USUARIO, "persona@empresa.com") in pagina.rellenados
     assert (s.S_CLAVE, "SECRETA") in pagina.rellenados
+
+
+async def test_notificacion_sin_numero_y_mfa_caducado() -> None:
+    pagina = PaginaFalsa([(LOGIN, {s.S_APROBACION}, {})])
+    r = await _acceso(pagina, []).avanzar(10, esperar_numero=False)
+    assert (r.estado, r.numero, r.pantalla) == ("numero", "", "aprobacion")
+    r_pend = await _acceso(pagina, []).avanzar(4, esperar_numero=True)
+    assert (r_pend.estado, r_pend.numero, r_pend.pantalla) == ("pendiente", "", "aprobacion")
+
+    caducado = PaginaFalsa([(LOGIN, {s.S_REENVIAR_MFA, s.S_APROBACION}, {})])
+    with pytest.raises(s.OutlookError, match="caduco"):
+        await _acceso(caducado, []).avanzar(6, esperar_numero=True)
+
+
+async def test_kmsi_moderno_y_omitir_mas_informacion() -> None:
+    pagina = PaginaFalsa(
+        [
+            (LOGIN, {s.S_OMITIR}, {}),
+            (LOGIN, {s.S_KMSI_TITULO, s.S_ACEPTAR}, {}),
+            ("https://outlook.live.com/mail/", set(), {}),
+        ]
+    )
+    pulsados: list[str] = []
+
+    async def pulsar(selector: str) -> None:
+        pulsados.append(selector)
+        pagina.pulsados += 1
+        pagina.i = min(pagina.i + 1, len(pagina.pantallas) - 1)
+
+    pagina.pulsar = pulsar  # type: ignore[method-assign]
+    r = await _acceso(pagina, []).avanzar(20, esperar_numero=True)
+    assert r.estado == "conectado"
+    assert pulsados == [s.S_OMITIR, s.S_ACEPTAR]
+
+
+async def test_kmsi_no_hace_doble_clic_mientras_navega() -> None:
+    pagina = PaginaFalsa([(LOGIN, {s.S_KMSI}, {})])
+    pasos = {"n": 0}
+
+    async def pulsar(selector: str) -> None:
+        pagina.pulsados += 1
+
+    async def pausa(segundos: float) -> None:
+        pasos["n"] += 1
+        if pasos["n"] == 3:
+            pagina.pantallas = [(BANDEJA, set(), {})]
+
+    pagina.pulsar = pulsar  # type: ignore[method-assign]
+    pagina.pausa = pausa  # type: ignore[method-assign]
+    r = await _acceso(pagina, []).avanzar(16, esperar_numero=True)
+    assert r.estado == "conectado" and pagina.pulsados == 1
+
+
+async def test_tras_aprobar_si_bandeja_tarda_no_devuelve_numero_viejo() -> None:
+    pagina = PaginaFalsa([(LOGIN, {s.S_NUMERO}, {s.S_NUMERO: "42"})])
+    pagina.lista = False
+    pasos = {"n": 0}
+
+    async def pausa(segundos: float) -> None:
+        pasos["n"] += 1
+        if pasos["n"] == 1:
+            pagina.pantallas = [(BANDEJA, set(), {})]
+
+    pagina.pausa = pausa  # type: ignore[method-assign]
+    r = await _acceso(pagina, []).avanzar(10, esperar_numero=True)
+    assert (r.estado, r.numero, r.pantalla) == ("pendiente", "", "cargando")
+    assert pagina.forzada == 0  # en continuar espera 16s antes de forzar recarga

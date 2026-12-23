@@ -120,3 +120,26 @@ def test_comprobar_detecta_restos_sin_mostrar_valores() -> None:
     assert len(hallazgos) == 3
     texto = avisos.redactar(hallazgos)
     assert "ATENCIÓN" in texto and AUTOR not in texto
+
+
+async def test_reutiliza_navegador_abierto_al_conectar_y_cierra_despues(
+    buzon: Buzon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ol, _ = _outlook(f"pendiente:{AUTOR}")
+    assert ol._cerrar_al_conectar is False
+    eventos: list[str] = []
+
+    orig_enviar = Outlook.enviar
+
+    async def enviar_traza(self: Outlook, id_borrador: str) -> None:
+        eventos.append("enviar")
+        await orig_enviar(self, id_borrador)
+
+    async def cerrar_traza() -> None:
+        eventos.append("cerrar")
+
+    monkeypatch.setattr(Outlook, "enviar", enviar_traza)
+    monkeypatch.setattr(ol, "cerrar", cerrar_traza)
+    r = await ol.iniciar(True)
+    assert r["estado"] == "conectado"
+    assert eventos == ["enviar", "cerrar"]

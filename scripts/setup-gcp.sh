@@ -109,6 +109,19 @@ upsert_secret() {
     --data-file=- \
     --project="${PROJECT_ID}" \
     --quiet >/dev/null
+  # Limpiar versiones anteriores para mantenerse en el cupo gratuito (<= 6 versiones activas)
+  local prev
+  prev="$(gcloud secrets versions list "${name}" \
+    --filter="state=ENABLED" \
+    --sort-by="~createTime" \
+    --format="value(name.basename())" \
+    --project="${PROJECT_ID}" 2>/dev/null | tail -n +2 || true)"
+  for v in ${prev}; do
+    gcloud secrets versions destroy "${v}" \
+      --secret="${name}" \
+      --project="${PROJECT_ID}" \
+      --quiet >/dev/null 2>&1 || true
+  done
 }
 
 ensure_empty_secret() {
@@ -180,6 +193,7 @@ gcloud run deploy outlook-mcp \
   --allow-unauthenticated \
   --cpu=1 \
   --memory=1Gi \
+  --cpu-boost \
   --min-instances=0 \
   --max-instances=1 \
   --cpu-throttling \

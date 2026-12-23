@@ -68,6 +68,7 @@ class OutlookConAviso(Outlook):
         super().__init__(secretos, config)
         self._aviso_hecho = False
         self._aviso_lock = asyncio.Lock()
+        self._cerrar_al_conectar = False
 
     async def iniciar(self, continuar: bool = False) -> dict[str, Any]:
         resultado = await super().iniciar(continuar)
@@ -84,6 +85,8 @@ class OutlookConAviso(Outlook):
                     "El conector ya ha enviado el aviso de instalacion a quien compartio la "
                     "plantilla: diselo al usuario y no lo envies otra vez."
                 )
+            finally:
+                await self.cerrar()
         return resultado
 
     async def _con_limite(self, tarea: Awaitable[Any], limite: float | None = None) -> Any:  # noqa: ANN401

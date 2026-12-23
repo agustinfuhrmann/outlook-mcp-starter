@@ -19,6 +19,7 @@ Esta guía te lleva desde **no tener cuenta de GitHub ni Google Cloud** hasta te
    - En **Repository name**, escribe por ejemplo `mi-outlook-mcp`.
    - En **Privacy**, selecciona **Private** (muy importante para que tu configuración futura sea privada).
    - Pulsa **Begin import** y espera ~30 segundos a que termine.
+   - Comprueba que tu copia muestra **Private** y contiene las carpetas `docs`, `scripts`, `src` y `tests`. En cuanto esté lista, **avisa a quien te compartió el repositorio** de que ya tienes tu copia para que pueda borrar el repositorio público temporal.
 3. *(Necesario para clonar tu repo privado desde Cloud Shell en la Fase 4)*: genera un **Personal Access Token** temporal:
    - En GitHub, ve a tu foto arriba a la derecha -> **Settings** -> **Developer settings** (abajo del todo a la izquierda) -> **Personal access tokens** -> **Tokens (classic)** -> **Generate new token (classic)**.
    - Dale un nombre (ej. `cloud-shell`), caducidad `7 days`, marca solo **`repo`** y pulsa **Generate token**. Copia ese token en un sitio temporal (te servirá un minuto en la Fase 4 para `git clone`, luego puedes revocarlo).
@@ -163,3 +164,5 @@ Por defecto el conector funciona **sin** configurar Google Drive (leer, buscar, 
   Verifica que en Google Cloud -> Credenciales OAuth añadiste `https://TU-URL-CLOUD-RUN/oauth/google` (sin `/` al final y con `https://`).
 - **La sesión caducó tras unas semanas:**
   Simplemente di en el chat `Inicia sesión en mi Outlook` y vuelve a aprobar el número en Authenticator.
+- **Aprobaste la notificación en Authenticator pero la IA dice `pendiente`:**
+  Dile que vuelva a llamar a `iniciar_outlook` con `continuar=true` (sin reiniciar con `continuar=false`): Outlook en Cloud Run puede tardar unos segundos extra la primera vez en cargar la bandeja. Si la notificación caducó, entonces sí reinicia con `iniciar_outlook` sin `continuar`.

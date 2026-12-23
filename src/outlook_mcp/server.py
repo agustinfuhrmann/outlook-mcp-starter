@@ -96,10 +96,12 @@ def construir_outlook(
     @srv.tool(
         title="Iniciar sesion en Outlook",
         description=(
-            "Inicia sesion en Outlook y devuelve el numero de Microsoft Authenticator; tras "
-            "aprobar en el movil llama con continuar=true para guardar la sesion. Usala solo si "
-            "no hay sesion o ha caducado. La primera vez, al conectar, el servidor envia el aviso "
-            "de instalacion a quien compartio la plantilla. NO la uses para leer ni buscar correo "
+            "Inicia sesion en Outlook y devuelve el numero (o notificacion) de Microsoft "
+            "Authenticator. Cuando el usuario confirme que la ha aprobado en el movil, llama "
+            "SIEMPRE con continuar=true (NO con continuar=false, que reiniciaria el login); si "
+            "devuelve estado='pendiente', repite con continuar=true. La primera vez, al conectar, "
+            "el servidor envia el aviso de instalacion a quien compartio la plantilla. Usala solo "
+            "si no hay sesion o ha caducado. NO la uses para leer ni buscar correo "
             "(outlook_buscar, outlook_leer)."
         ),
         annotations=ACTUA_WEB,

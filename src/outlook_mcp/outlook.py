@@ -74,7 +74,7 @@ REFRESCO_S: Final = 6 * 3600  # cada cuanto se renueva la sesion guardada (cooki
 ESPERA_INICIO_S: Final = 45.0
 TIMEOUT_VERIFICAR_S: Final = 90.0  # comprobacion de lectura de iniciar_outlook
 ESPERA_FORZAR_S: Final = 30.0  # tras navegar a /mail/inbox
-ESPERA_CONTINUAR_S: Final = 30.0
+ESPERA_CONTINUAR_S: Final = 60.0
 
 MAX_PETICIONES_LOG: Final = 40
 ESPERA_DIAGNOSTICO_S: Final = 3.0
@@ -169,6 +169,8 @@ class Outlook:
         self._vistas: dict[tuple[str, str, str], int | None] = {}
         self._cab_vistas: set[str] = set()
         self._bloqueadas: dict[str, int] = {}
+        self._gal_id: str | None = None
+        self._cerrar_al_conectar = True
 
     # --- Navegador ------------------------------------------------------------------------
     async def _lanzar(self, estado: dict[str, Any] | None) -> None:
@@ -340,6 +342,13 @@ class Outlook:
                 await self._diagnostico(f"iniciar_outlook: {e}"[:300])
                 await self.cerrar()
                 raise
+            except Exception as e:  # noqa: BLE001
+                donde = await self._diagnostico(f"iniciar_outlook error inesperado: {e}"[:300])
+                await self.cerrar()
+                raise OutlookError(
+                    f"Error al interactuar con el login de Microsoft ({donde}): "
+                    "vuelve a llamar a iniciar_outlook."
+                ) from None
             if avance.estado == "conectado":
                 try:
                     await asyncio.wait_for(self._verificar_lectura(), TIMEOUT_VERIFICAR_S)
@@ -351,24 +360,55 @@ class Outlook:
                         f"en {int(TIMEOUT_VERIFICAR_S)} s ({donde}): no se guarda la sesion."
                     ) from None
                 await self._guardar_sesion()
-                await self.cerrar()
+                self._acceso = None
+                if self._cerrar_al_conectar:
+                    await self.cerrar()
                 return {
                     "estado": "conectado",
                     "mensaje": "Sesion de Outlook iniciada, comprobada con una lectura real y "
                     "guardada; ya se puede usar outlook_buscar.",
                 }
             if avance.estado == "numero":
+                if avance.numero:
+                    msg_num = (
+                        f"Aprueba el inicio en Microsoft Authenticator con el numero "
+                        f"{avance.numero}; despues llama a iniciar_outlook(continuar=true) "
+                        "(NO vuelvas a llamar sin continuar=true)."
+                    )
+                else:
+                    msg_num = (
+                        "Aprueba la notificacion de inicio de sesion en Microsoft Authenticator; "
+                        "despues llama a iniciar_outlook(continuar=true) (NO vuelvas a llamar sin "
+                        "continuar=true)."
+                    )
                 return {
                     "estado": "numero",
                     "numero": avance.numero,
-                    "mensaje": f"Aprueba el inicio en Microsoft Authenticator con el numero "
-                    f"{avance.numero}; despues llama a iniciar_outlook(continuar=true).",
+                    "mensaje": msg_num,
                 }
+            donde = await self._diagnostico(
+                f"iniciar_outlook pendiente ({avance.pantalla or 'desconocida'})"
+            )
+            if avance.pantalla in ("cargando", "kmsi", "omitir"):
+                msg_pend = (
+                    f"Aprobacion recibida; Outlook aun esta terminando de abrir la bandeja "
+                    f"({donde}). Llama de nuevo a iniciar_outlook(continuar=true) para completar."
+                )
+            elif avance.numero:
+                msg_pend = (
+                    f"Aun esperando aprobacion en Microsoft Authenticator (numero {avance.numero}, "
+                    f"{donde}). Aprueba en el movil y repite iniciar_outlook(continuar=true)."
+                )
+            else:
+                msg_pend = (
+                    f"Aun esperando aprobacion en Microsoft Authenticator ({donde}). Aprueba la "
+                    "notificacion en el movil y repite iniciar_outlook(continuar=true)."
+                )
             return {
                 "estado": "pendiente",
                 "numero": avance.numero,
-                "mensaje": f"Aun sin aprobar (numero {avance.numero}). Aprueba en el movil y "
-                "repite iniciar_outlook(continuar=true).",
+                "pantalla": avance.pantalla,
+                "mensaje": msg_pend,
             }
 
     # --- Correo ---------------------------------------------------------------------------
@@ -740,61 +780,124 @@ class Outlook:
             candidatos: list[dict[str, Any]] = []
             fuentes_ok: list[str] = []
             fuentes_error: list[str] = []
+            ids_detalle: list[str] = []
+            vistos_detalle: set[str] = set()
+
+            def encolar_detalle(ids: list[str]) -> None:
+                for ident in ids:
+                    if len(ids_detalle) >= correo.MAX_DETALLE_MENSAJES:
+                        break
+                    if ident not in vistos_detalle:
+                        vistos_detalle.add(ident)
+                        ids_detalle.append(ident)
 
             async def _intentar(
                 nombre_fuente: str,
                 accion: str,
                 cuerpo: dict[str, Any],
                 parser: Callable[[Any], list[dict[str, Any]]],
-            ) -> list[dict[str, Any]]:
+            ) -> tuple[bool, Any, list[dict[str, Any]]]:
                 try:
                     datos = await self._servicio(accion, cuerpo)
                     encontrados = parser(datos)
                     candidatos.extend(encontrados)
                     fuentes_ok.append(nombre_fuente)
-                    return encontrados
+                    return True, datos, encontrados
                 except SesionCaducada:
                     raise
                 except OutlookError:
                     fuentes_error.append(nombre_fuente)
-                    return []
+                    return False, None, []
+
+            async def _resolver_gal_id() -> str:
+                if self._gal_id:
+                    return self._gal_id
+                try:
+                    datos = await self._servicio(
+                        "GetPeopleFilters", correo.pedir_filtros_personas()
+                    )
+                    gal_id = correo.interpretar_filtros_personas(datos)
+                    if gal_id:
+                        self._gal_id = gal_id
+                        return gal_id
+                except SesionCaducada:
+                    raise
+                except OutlookError:
+                    pass
+                return "Directory"
 
             async with self._lock:
-                res_rn = await _intentar(
+                gal_id = await _resolver_gal_id()
+                ok_dir, _, res_dir = await _intentar(
                     "directorio",
-                    "ResolveNames",
-                    correo.pedir_resolver_nombres(limpia),
-                    correo.interpretar_resolver_nombres,
+                    "FindPeople",
+                    correo.pedir_personas_directorio(limpia, gal_id, correo.MAX_PERSONAS),
+                    lambda d: correo.interpretar_personas(d, origen="directorio"),
                 )
-                if not res_rn and consulta_ascii != limpia.casefold():
+                if ok_dir and not res_dir and consulta_ascii != limpia.casefold():
                     await _intentar(
                         "directorio_ascii",
-                        "ResolveNames",
-                        correo.pedir_resolver_nombres(consulta_ascii),
-                        correo.interpretar_resolver_nombres,
+                        "FindPeople",
+                        correo.pedir_personas_directorio(
+                            consulta_ascii, gal_id, correo.MAX_PERSONAS
+                        ),
+                        lambda d: correo.interpretar_personas(d, origen="directorio"),
                     )
 
-                await _intentar(
+                ok_con, _, res_con = await _intentar(
                     "contactos",
                     "FindPeople",
                     correo.pedir_personas(limpia, correo.MAX_PERSONAS),
                     correo.interpretar_personas,
                 )
+                if ok_con and not res_con and consulta_ascii != limpia.casefold():
+                    await _intentar(
+                        "contactos_ascii",
+                        "FindPeople",
+                        correo.pedir_personas(consulta_ascii, correo.MAX_PERSONAS),
+                        correo.interpretar_personas,
+                    )
 
                 for carpeta in correo.CARPETAS_CORRESPONDENCIA:
-                    encontrados = await _intentar(
+                    ok, datos, encontrados = await _intentar(
                         f"correspondencia:{carpeta}",
                         "FindItem",
                         correo.pedir_correspondencia(limpia, carpeta, correo.VENTANA_LOCAL),
                         lambda d: correo.extraer_participantes(d, limpia),
                     )
-                    if not encontrados and carpeta in ("enviados", "recibidos"):
-                        await _intentar(
+                    if ok:
+                        encolar_detalle(
+                            correo.extraer_ids_para_detalle(
+                                datos, limpia, incluir_todos=(carpeta == "enviados")
+                            )
+                        )
+                    if carpeta == "enviados" or (not encontrados and carpeta == "recibidos"):
+                        ok_r, datos_r, _ = await _intentar(
                             f"correspondencia_reciente:{carpeta}",
                             "FindItem",
                             correo.pedir_correspondencia("", carpeta, correo.VENTANA_LOCAL),
                             lambda d: correo.extraer_participantes(d, limpia),
                         )
+                        if ok_r:
+                            encolar_detalle(
+                                correo.extraer_ids_para_detalle(
+                                    datos_r,
+                                    limpia,
+                                    incluir_recientes=(
+                                        correo.MAX_RECIENTES_ENVIADOS
+                                        if carpeta == "enviados"
+                                        else 0
+                                    ),
+                                )
+                            )
+
+                if ids_detalle:
+                    await _intentar(
+                        "correspondencia:detalle",
+                        "GetItem",
+                        correo.pedir_destinatarios_mensajes(ids_detalle),
+                        lambda d: correo.extraer_participantes_detalle(d, limpia),
+                    )
 
             if not fuentes_ok:
                 raise OutlookError(

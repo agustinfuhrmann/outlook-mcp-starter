@@ -663,9 +663,57 @@ def _fp_ok(personas: list[dict[str, Any]], envuelto: bool = True) -> dict[str, A
     return {"estado": 200, "texto": json.dumps({"Body": {"ResultSet": personas}})}
 
 
+def _filtros_ok(gal_id: str = "GAL-123") -> dict[str, Any]:
+    return {
+        "estado": 200,
+        "texto": json.dumps(
+            {
+                "Body": {
+                    "PeopleFilters": [
+                        {
+                            "__type": "AddressListFilter:#Exchange",
+                            "DisplayName": "Default Global Address List",
+                            "FolderId": {
+                                "__type": "TargetFolderId:#Exchange",
+                                "BaseFolderId": {
+                                    "__type": "AddressListId:#Exchange",
+                                    "Id": gal_id,
+                                },
+                            },
+                        }
+                    ]
+                }
+            }
+        ),
+    }
+
+
+def _get_items_ok(mensajes: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "estado": 200,
+        "texto": json.dumps(
+            {
+                "Body": {
+                    "ResponseMessages": {
+                        "Items": [{"ResponseClass": "Success", "Items": [m]} for m in mensajes]
+                    }
+                }
+            }
+        ),
+    }
+
+
 def _json_de(resp: dict[str, Any]) -> dict[str, Any]:
     res: dict[str, Any] = json.loads(str(resp["texto"]))
     return res
+
+
+def test_interpretar_filtros_personas_y_pedir_directorio() -> None:
+    gal = c.interpretar_filtros_personas(_json_de(_filtros_ok("GAL-UPV")))
+    assert gal == "GAL-UPV"
+    req = c.pedir_personas_directorio("Avila", "GAL-UPV", 10)
+    assert req["Body"]["ParentFolderId"]["BaseFolderId"]["Id"] == "GAL-UPV"
+    assert req["Body"]["ParentFolderId"]["BaseFolderId"]["__type"] == "AddressListId:#Exchange"
 
 
 def test_interpretar_resolver_nombres_soporta_single_warning_y_sin_resultados() -> None:
@@ -743,6 +791,7 @@ def test_extraer_participantes_y_combinar_por_frecuencia_recencia_y_tildes() -> 
                 "RootFolder": {
                     "Items": [
                         {
+                            "ItemId": {"Id": "m1"},
                             "DateTimeSent": "2026-12-10T10:00:00Z",
                             "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
                             "ToRecipients": [
@@ -770,6 +819,7 @@ def test_extraer_participantes_y_combinar_por_frecuencia_recencia_y_tildes() -> 
                             ],
                         },
                         {
+                            "ItemId": {"Id": "m2"},
                             "DateTimeReceived": "2026-12-15T12:00:00Z",
                             "From": {
                                 "Mailbox": {"Name": "Javier Ávila", "EmailAddress": "javi@upv.es"}
@@ -789,27 +839,74 @@ def test_extraer_participantes_y_combinar_por_frecuencia_recencia_y_tildes() -> 
         {"nombre": "Javi Directorio", "correo": "jd@upv.es", "origen": "directorio", "fecha": ""}
     ]
     res = c.combinar_personas(
-        participantes + dir_cand,
+        participantes + participantes[:1] + dir_cand,
         "javi",
         maximo=10,
     )
     assert [p["correo"] for p in res["personas"]] == ["javi@upv.es", "jd@upv.es"]
     top = res["personas"][0]
     assert top["nombre"] == "Javier Ávila"
-    assert top["mensajes"] == 2
+    assert top["mensajes"] == 2  # msg_id m1 repetido no se cuenta dos veces
     assert top["ultimo_correo"] == "2026-12-15T12:00:00Z"
     assert top["origenes"] == ["correspondencia"]
 
 
-async def test_buscar_persona_orquesta_fuentes_tildes_y_fallback_recientes() -> None:
+async def test_buscar_persona_lee_destinatarios_de_enviados_con_get_item_en_lote() -> None:
+    # En Exchange real, FindItem de enviados trae DisplayTo pero NO ToRecipients.
+    enviado_resumen = {
+        "ItemId": {"Id": "env-1"},
+        "DateTimeSent": "2026-12-18T11:00:00Z",
+        "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
+        "DisplayTo": "Javi Externo",
+    }
+    enviado_completo = {
+        "ItemId": {"Id": "env-1"},
+        "DateTimeSent": "2026-12-18T11:00:00Z",
+        "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
+        "ToRecipients": [{"Mailbox": {"Name": "Javi Externo", "EmailAddress": "javi@gmail.com"}}],
+    }
+    ol, pagina = _outlook(
+        [
+            _filtros_ok("GAL-1"),  # GetPeopleFilters
+            _fp_ok([]),  # FindPeople GAL
+            _fp_ok([]),  # FindPeople contactos
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # enviados con query
+            _ok(
+                {"ResponseClass": "Success", "RootFolder": {"Items": [enviado_resumen]}}
+            ),  # enviados recientes
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos query
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos recientes
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # archivo query
+            _get_items_ok([enviado_completo]),  # GetItem por lotes
+        ]
+    )
+    r = await ol.buscar_persona("Javi", maximo=5)
+    assert r["personas"] == [
+        {
+            "nombre": "Javi Externo",
+            "correo": "javi@gmail.com",
+            "mensajes": 1,
+            "ultimo_correo": "2026-12-18T11:00:00Z",
+            "origenes": ["correspondencia"],
+        }
+    ]
+    assert "correspondencia:detalle" in r["fuentes"]
+    assert ol._gal_id == "GAL-1"
+    acciones = [a for a, _ in pagina.llamadas]
+    assert acciones[:3] == ["GetPeopleFilters", "FindPeople", "FindPeople"]
+    assert acciones[-1] == "GetItem"
+
+
+async def test_buscar_persona_orquesta_fuentes_tildes_y_directorio_gal() -> None:
     correo_1 = {
+        "ItemId": {"Id": "env-marta"},
         "DateTimeSent": "2026-11-01T09:00:00Z",
         "From": {"Mailbox": {"Name": "Yo", "EmailAddress": "yo@upv.es"}},
         "ToRecipients": [{"Mailbox": {"Name": "Marta Ávila", "EmailAddress": "marta@inf.upv.es"}}],
     }
     ol, pagina = _outlook(
         [
-            _rn_ok([], clase="Warning", codigo="ErrorNameResolutionNoResults"),  # ResolveNames
+            _filtros_ok("GAL-UPV"),
             _fp_ok(
                 [
                     {
@@ -818,13 +915,21 @@ async def test_buscar_persona_orquesta_fuentes_tildes_y_fallback_recientes() -> 
                     }
                 ]
             ),
-            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # enviados con query
+            _fp_ok(
+                [
+                    {
+                        "DisplayName": "Marta Ávila",
+                        "EmailAddress": {"EmailAddress": "marta@inf.upv.es"},
+                    }
+                ]
+            ),
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # enviados query
             _ok(
                 {"ResponseClass": "Success", "RootFolder": {"Items": [correo_1]}}
-            ),  # enviados fallback
-            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos con query
-            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos fallback
-            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # archivo con query
+            ),  # enviados recientes
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos query
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # recibidos recientes
+            _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),  # archivo query
         ]
     )
     r = await ol.buscar_persona("Avila", maximo=5)
@@ -834,17 +939,18 @@ async def test_buscar_persona_orquesta_fuentes_tildes_y_fallback_recientes() -> 
         "correo": "marta@inf.upv.es",
         "mensajes": 1,
         "ultimo_correo": "2026-11-01T09:00:00Z",
-        "origenes": ["contactos", "correspondencia"],
+        "origenes": ["contactos", "correspondencia", "directorio"],
     }
     assert "directorio" in r["fuentes"] and "contactos" in r["fuentes"]
-    assert pagina.llamadas[0][0] == "ResolveNames"
     assert pagina.llamadas[1][0] == "FindPeople"
+    assert pagina.llamadas[1][1]["Body"]["ParentFolderId"]["BaseFolderId"]["Id"] == "GAL-UPV"
 
 
 async def test_buscar_persona_degrada_si_falla_una_fuente_y_propaga_sesion_caducada() -> None:
     ol, _ = _outlook(
         [
-            {"estado": 500, "texto": "{}"},  # ResolveNames falla con 500
+            {"estado": 500, "texto": "{}"},  # GetPeopleFilters falla -> usa "Directory"
+            {"estado": 500, "texto": "{}"},  # FindPeople directorio falla con 500
             _fp_ok([{"DisplayName": "Javi", "EmailAddress": {"EmailAddress": "javi@upv.es"}}]),
             _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
             _ok({"ResponseClass": "Success", "RootFolder": {"Items": []}}),
@@ -872,3 +978,28 @@ async def test_buscar_persona_valida_consulta_corta_y_trunca() -> None:
     ]
     res = c.combinar_personas(cands, "Persona", maximo=2)
     assert len(res["personas"]) == 2 and res["total"] == 5 and res["truncated"] is True
+
+
+async def test_iniciar_pendiente_en_cargando_informa_aprobacion_recibida(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ol, _ = await _preparar(monkeypatch, CREDENCIALES, [(BANDEJA, set(), {})])
+    falsa = PaginaFalsa([(LOGIN, {s.S_NUMERO}, {s.S_NUMERO: "42"})])
+    falsa.lista = False
+    pasos = {"n": 0}
+
+    async def pausa(segundos: float) -> None:
+        pasos["n"] += 1
+        if pasos["n"] == 1:
+            falsa.pantallas = [(BANDEJA, set(), {})]
+
+    falsa.pausa = pausa  # type: ignore[method-assign]
+    ol._pagina, ol._ctx = falsa, ContextoFalso()
+    ol._acceso = s.Acceso(falsa, "yo@upv.es", "clave", ol.poner_cerrojo)
+    monkeypatch.setattr(o, "ESPERA_CONTINUAR_S", 6.0)
+    r = await ol.iniciar(continuar=True)
+    assert r["estado"] == "pendiente"
+    assert r["pantalla"] == "cargando"
+    assert r["numero"] == ""
+    assert "Aprobacion recibida" in r["mensaje"]
+    assert ol._pagina is not None  # mantiene el navegador abierto para reintentar continuar=true
